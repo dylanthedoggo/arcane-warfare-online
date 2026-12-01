@@ -1205,16 +1205,26 @@ it("does not save a pawn sacrificed to a transformation either", () => {
   equal(getG().board[rc(7, 4)], null, "the Juggernaut eats it, shell and all");
 });
 
-it("keeps the chain going — the attacker lands and is still on a chain", () => {
-  // A shelled pawn absorbs the first jump; the attacker lands and, having
-  // another jump from there, is still on a chain — exactly as armor behaves.
-  const live = staged([[rc(7, 4), 0], [rc(5, 2), 0], [rc(6, 5), 1], [rc(0, 1), 1]], 1);
-  live.board[rc(7, 4)].hollow = true;
-  live.board[rc(7, 4)].hollowHome = rc(9, 8);
-  allowed(applyAction(1, { t: "move", from: rc(6, 5), to: rc(8, 3), kind: "capture" }));
+it("ENDS the chain — a jump that broke on a shell took nothing to chain from", () => {
+  // A chain is a chain of CAPTURES, and this was not one. Letting the shell
+  // feed a chain handed the attacker a free extra jump for hitting the one
+  // piece that owes them nothing, which is the opposite of what the card is
+  // for. The whiffed half of a superposition already stops here for the same
+  // reason. Armor does NOT — armor is a real hit that really strips something.
+  // Staged well back from the promotion rank so there is room for a second hop
+  // in the direction seat 1 actually travels.
+  const live = staged([[rc(5, 4), 0], [rc(7, 2), 0], [rc(4, 5), 1], [rc(0, 1), 1]], 1);
+  live.board[rc(5, 4)].hollow = true;
+  live.board[rc(5, 4)].hollowHome = rc(9, 8);
+
+  allowed(applyAction(1, { t: "move", from: rc(4, 5), to: rc(6, 3), kind: "capture" }));
   const after = getG();
   assert(after.board[rc(9, 8)], "the shelled pawn survived the first jump, from home");
-  assert(after.board[rc(8, 3)], "and the attacker is on its landing square");
+  assert(after.board[rc(6, 3)], "and the attacker is on its landing square");
+  assert(engine.captureMoves(rc(6, 3)).length > 0,
+    "the fixture really does offer the attacker a second jump from there");
+  equal(after.chain, null, "but it is not on a chain, so it may not take it");
+  equal(after.turn, 0, "the turn is over and has been handed across");
 });
 
 it("leaves an empty square behind, which can open a jump that was not there", () => {
@@ -1832,6 +1842,47 @@ it("the sandbox really does relax what it claims to", () => {
   allowed(applyAction(0, { t: "move", from: second.from, to: second.move.to, kind: second.move.kind }));
   equal(getG().turn, 0, "two moves in, the turn is still yours");
   equal(getG().players[0].fp, engine.FP_CAP, "and the pool has topped itself back up");
+});
+
+describe("withGame is the only door a server needs");
+
+it("runs a call against the game it is handed, and hands the game back", () => {
+  const mine = newGame(0, SEED, { mode: "online" });
+  mine.turnNo = 0;
+  const { g: after } = engine.withGame(mine, () => beginTurn(0));
+  equal(after.turnNo, 1, "the call ran against the game that was passed in");
+});
+
+it("holds no game afterwards, so a stray call cannot reach another room", () => {
+  setG(null);
+  engine.withGame(newGame(0, SEED, { mode: "online" }), () => 1);
+  equal(getG(), null, "nothing is left loaded once the door closes");
+});
+
+it("returns the replacement when the engine swaps the game object", () => {
+  // A refused action rolls back with restore(), which REPLACES the game. A
+  // caller that kept the old object would lose every later move.
+  const mine = newGame(0, SEED, { mode: "online" });
+  mine.turnNo = 0;
+  engine.withGame(mine, () => beginTurn(0));
+  const { g: after, out } = engine.withGame(mine, () => applyAction(1, { t: "endTurn" }));
+  refused(out, "not your turn");
+  assert(after !== mine, "the rolled-back game is a new object, and it is the one returned");
+});
+
+it("puts the previous game back even when the call throws", () => {
+  const outer = freshGame();
+  let threw = false;
+  try { engine.withGame(newGame(0, SEED), () => { throw new Error("boom"); }); }
+  catch (e) { threw = true; }
+  assert(threw, "the error still reaches the caller");
+  equal(getG(), outer, "and the game that was loaded before is loaded again");
+});
+
+it("refuses an async callback", () => {
+  let threw = false;
+  try { engine.withGame(newGame(0, SEED), async () => 1); } catch (e) { threw = true; }
+  assert(threw, "a promise means another room could run in the gap");
 });
 
 /* ── report ───────────────────────────────────────────────────────────── */
